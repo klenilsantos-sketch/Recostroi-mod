@@ -1,5 +1,6 @@
-// Open-source on-device LLM engine powered by @huggingface/transformers (ONNX Runtime WebGPU / WASM).
-// Downloads open-source model weights once into browser/WebView Cache Storage and runs 100% offline.
+// Open-source on-device LLM engine powered by Transformers.js (ONNX Runtime WebGPU / WASM).
+// Loaded dynamically in the browser/WebView and cached via CacheStorage so it never bundles
+// heavy Node.js native binaries (like onnxruntime-node) into the APK or npm dependencies.
 
 export interface LocalModelOption {
   id: string;
@@ -38,9 +39,125 @@ type TextGenPipeline = (
   options: Record<string, unknown>
 ) => Promise<{ generated_text: { role: string; content: string }[] }[]>;
 
+interface TransformersRuntime {
+  env: {
+    allowLocalModels: boolean;
+    useBrowserCache: boolean;
+    useWasmCache?: boolean;
+    backends?: {
+      onnx?: {
+        wasm?: {
+          numThreads?: number;
+          wasmPaths?: { mjs?: string; wasm?: string } | string;
+        };
+      };
+    };
+  };
+  pipeline: (
+    task: string,
+    model: string,
+    options: Record<string, unknown>
+  ) => Promise<unknown>;
+}
+
+const TRANSFORMERS_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+const RUNTIME_CACHE_NAME = 'dexlens-transformers-runtime-v1';
+const INSTALLED_AI_KEY = 'dexlens_installed_ai_models_v1';
+
+let cachedRuntime: TransformersRuntime | null = null;
 let cachedPipeline: TextGenPipeline | null = null;
 let loadedModelId: string | null = null;
 let activeBackend: 'webgpu' | 'wasm' | null = null;
+
+export function getCachedAiModelIds(): string[] {
+  try {
+    const raw = localStorage.getItem(INSTALLED_AI_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function markAiModelCached(modelId: string): void {
+  const next = Array.from(new Set([...getCachedAiModelIds(), modelId]));
+  try {
+    localStorage.setItem(INSTALLED_AI_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function cacheScriptAsBlobUrl(url: string): Promise<string | null> {
+  if (typeof caches === 'undefined') return null;
+  const cache = await caches.open(RUNTIME_CACHE_NAME);
+  let res = await cache.match(url);
+
+  if (!res) {
+    if (!navigator.onLine) return null;
+    const fetched = await fetch(url, { mode: 'cors' });
+    if (!fetched.ok) {
+      throw new Error(`Falha ao baixar componente (${fetched.status})`);
+    }
+    await cache.put(url, fetched.clone());
+    res = fetched;
+  }
+
+  let code = await res.text();
+  code = code.replaceAll('globalThis.process?.versions?.node', 'false');
+  const blob = new Blob([code], { type: 'text/javascript' });
+  return URL.createObjectURL(blob);
+}
+
+async function warmCacheFile(url: string): Promise<void> {
+  if (typeof caches === 'undefined' || !navigator.onLine) return;
+  try {
+    const cache = await caches.open(RUNTIME_CACHE_NAME);
+    const existing = await cache.match(url);
+    if (!existing) {
+      const fetched = await fetch(url, { mode: 'cors' });
+      if (fetched.ok) {
+        await cache.put(url, fetched.clone());
+      }
+    }
+  } catch {
+    // Non-fatal pre-cache warm failure
+  }
+}
+
+async function loadTransformersRuntime(): Promise<TransformersRuntime> {
+  if (cachedRuntime) return cachedRuntime;
+
+  // Pre-warm CacheStorage when online so future offline runs work via Blob URL
+  await warmCacheFile(TRANSFORMERS_CDN_URL);
+
+  try {
+    if (navigator.onLine) {
+      const mod = (await import(/* @vite-ignore */ TRANSFORMERS_CDN_URL)) as unknown as TransformersRuntime;
+      cachedRuntime = mod;
+      return mod;
+    }
+  } catch {
+    // Fall back to CacheStorage Blob URL below
+  }
+
+  const blobUrl = await cacheScriptAsBlobUrl(TRANSFORMERS_CDN_URL);
+  if (!blobUrl) {
+    throw new Error(
+      'Conecte-se à internet apenas 1 vez para baixar o motor de IA (~575 KB) e o modelo escolhido. Depois funcionará 100% offline.'
+    );
+  }
+
+  try {
+    const mod = (await import(/* @vite-ignore */ blobUrl)) as unknown as TransformersRuntime;
+    cachedRuntime = mod;
+    return mod;
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
 
 async function detectBestDevice(): Promise<'webgpu' | 'wasm'> {
   try {
@@ -84,18 +201,34 @@ export async function loadLocalOpenSourceModel(
     status: 'downloading',
     modelId,
     percent: 2,
-    detail: `Iniciando motor ${device.toUpperCase()} e baixando pesos open-source...`,
+    detail: `Iniciando motor ${device.toUpperCase()} e verificando cache offline...`,
     backend: device,
   });
 
   try {
-    const transformers = await import('@huggingface/transformers');
+    const transformers = await loadTransformersRuntime();
     transformers.env.allowLocalModels = false;
     transformers.env.useBrowserCache = true;
+    transformers.env.useWasmCache = true;
 
-    // Android WebView runs without crossOriginIsolated, so limit WASM to 1 thread to avoid SharedArrayBuffer errors
-    if (transformers.env.backends?.onnx?.wasm && !globalThis.crossOriginIsolated) {
-      transformers.env.backends.onnx.wasm.numThreads = 1;
+    const wasmCfg = transformers.env.backends?.onnx?.wasm;
+    if (wasmCfg) {
+      // Android WebView runs without crossOriginIsolated, so limit WASM to 1 thread
+      if (!globalThis.crossOriginIsolated) {
+        wasmCfg.numThreads = 1;
+      }
+
+      // Ensure the ONNX WASM factory (.mjs) is also cached in CacheStorage for offline Android WebView
+      if (wasmCfg.wasmPaths && typeof wasmCfg.wasmPaths === 'object' && wasmCfg.wasmPaths.mjs) {
+        try {
+          const cachedMjsBlob = await cacheScriptAsBlobUrl(wasmCfg.wasmPaths.mjs);
+          if (cachedMjsBlob) {
+            wasmCfg.wasmPaths.mjs = cachedMjsBlob;
+          }
+        } catch {
+          // Keep default URL if cache pre-warm fails
+        }
+      }
     }
 
     const buildPipeline = (targetDevice: 'webgpu' | 'wasm') =>
@@ -117,7 +250,7 @@ export async function loadLocalOpenSourceModel(
         },
       });
 
-    let pipe;
+    let pipe: unknown;
     try {
       pipe = await buildPipeline(device);
     } catch (webgpuErr) {
@@ -136,9 +269,10 @@ export async function loadLocalOpenSourceModel(
       }
     }
 
-    cachedPipeline = pipe as unknown as TextGenPipeline;
+    cachedPipeline = pipe as TextGenPipeline;
     loadedModelId = modelId;
     activeBackend = device;
+    markAiModelCached(modelId);
 
     onProgress({
       status: 'ready',

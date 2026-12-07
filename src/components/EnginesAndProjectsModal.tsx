@@ -15,6 +15,7 @@ import {
   type DecompilerEngineId,
 } from '../lib/decompilerModels';
 import {
+  getCachedAiModelIds,
   LOCAL_MODEL_OPTIONS,
   type LocalLlmProgress,
 } from '../lib/localLlmService';
@@ -111,6 +112,7 @@ export function EnginesAndProjectsModal({
   };
 
   const isDownloadingAi = llmProgress.status === 'downloading';
+  const cachedModelIds = getCachedAiModelIds();
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3">
@@ -295,7 +297,7 @@ export function EnginesAndProjectsModal({
                             className="px-2.5 py-1 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded flex items-center gap-1"
                           >
                             <Download className="w-3 h-3" />
-                            Instalar Offline
+                            {cachedModelIds.includes(opt.id) ? 'Carregar Cache' : 'Instalar Offline'}
                           </button>
                         ) : (
                           <button

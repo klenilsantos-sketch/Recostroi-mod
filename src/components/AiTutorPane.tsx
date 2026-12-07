@@ -12,6 +12,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  getCachedAiModelIds,
   LOCAL_MODEL_OPTIONS,
   type LocalLlmProgress,
 } from '../lib/localLlmService';
@@ -80,6 +81,7 @@ export function AiTutorPane({
 
   const isNeuralReady = llmProgress.status === 'ready';
   const isDownloading = llmProgress.status === 'downloading';
+  const cachedModelIds = getCachedAiModelIds();
 
   return (
     <section className="flex-1 flex flex-col min-h-0 bg-slate-900/35">
@@ -148,7 +150,7 @@ export function AiTutorPane({
                     ) : (
                       <>
                         <Download className="w-3 h-3" />
-                        Baixar
+                        {cachedModelIds.includes(opt.id) ? 'Carregar' : 'Baixar'}
                       </>
                     )}
                   </button>
