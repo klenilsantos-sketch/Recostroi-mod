@@ -5,6 +5,7 @@ export interface DecompilerEngineOption {
   name: string;
   versionBadge: string;
   sizeLabel: string;
+  preinstalled: boolean;
   description: string;
   capabilities: string[];
 }
@@ -12,43 +13,47 @@ export interface DecompilerEngineOption {
 export const DECOMPILER_ENGINES: DecompilerEngineOption[] = [
   {
     id: 'arsclib-smali-full',
-    name: 'Motor Completo (ARSCLib + Smali)',
-    versionBadge: 'ARSCLib 1.4 · Smali 3.0.10',
-    sizeLabel: '~18 MB (embutido no APK)',
+    name: 'MTK Completo (ARSCLib + Smali + Apksig)',
+    versionBadge: 'ARSCLib 1.4 · Smali 3.0.10 · Pré-instalado',
+    sizeLabel: 'Pré-instalado',
+    preinstalled: true,
     description:
-      'Descompila recursos XML e também desmonta classes.dex em arquivos .smali editáveis, recompila DEX/recursos e assina em v1/v2/v3.',
-    capabilities: ['XML + resources.arsc', 'DEX para Smali editável', 'Recompila Smali + Apksig v1/v2/v3'],
+      'Descompila XML e resources.arsc, desmonta classes.dex em .smali editável, recompila e assina o APK em v1/v2/v3.',
+    capabilities: [
+      'XML + resources.arsc',
+      'DEX para Smali editável',
+      'Recompila + Assina (nova ou original)',
+    ],
   },
   {
     id: 'fast-resources-axml',
-    name: 'Motor Rápido (AXML + Recursos)',
-    versionBadge: 'JSZip + AXML v2 · Apksig',
-    sizeLabel: '~2 MB (instantâneo)',
+    name: 'MTK Rápido (AXML + Recursos + Apksig)',
+    versionBadge: 'AXML v2 · JSZip · Pré-instalado',
+    sizeLabel: 'Pré-instalado',
+    preinstalled: true,
     description:
-      'Descompila AndroidManifest.xml, telas XML, textos, cores, imagens e assets sem mexer no classes.dex. Ideal para APKs grandes e edições visuais.',
-    capabilities: ['Decodificação rápida AXML', 'Baixo consumo de RAM', 'Preserva classes.dex original'],
+      'Descompila AndroidManifest.xml, layouts, textos, cores e assets preservando classes.dex intacto. Ideal para mudar nome e assinatura rapidamente.',
+    capabilities: [
+      'Decodificação rápida AXML',
+      'Troca nome do app e assinatura',
+      'Preserva classes.dex original',
+    ],
   },
 ];
 
 const STORAGE_KEY = 'dexlens_installed_decompilers_v1';
 
 export function getInstalledDecompilerIds(): DecompilerEngineId[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      // Both built-in engines are available immediately, or user can mark/prepare them
-      return ['arsclib-smali-full', 'fast-resources-axml'];
-    }
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : ['arsclib-smali-full', 'fast-resources-axml'];
-  } catch {
-    return ['arsclib-smali-full', 'fast-resources-axml'];
-  }
+  // Both MTK decompile/recompile/sign engines always come pre-installed
+  return ['arsclib-smali-full', 'fast-resources-axml'];
 }
 
 export function markDecompilerInstalled(id: DecompilerEngineId): DecompilerEngineId[] {
-  const current = new Set(getInstalledDecompilerIds());
-  current.add(id);
+  const current = new Set<DecompilerEngineId>([
+    'arsclib-smali-full',
+    'fast-resources-axml',
+    id,
+  ]);
   const next = Array.from(current);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));

@@ -25,12 +25,15 @@ import {
   EnginesAndProjectsModal,
   type WorkspaceModalTab,
 } from './components/EnginesAndProjectsModal';
+import { BuildOptionsModal } from './components/BuildOptionsModal';
 import {
+  applyAppIdentityChanges,
   decompileApkBuffer,
   recompileAndSignApk,
   type ApkProject,
   type ApkVirtualFile,
   type BuildResult,
+  type SignatureBuildOptions,
 } from './lib/apkEngine';
 import {
   DECOMPILER_ENGINES,
@@ -164,6 +167,7 @@ export default function App() {
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [showAppInfo, setShowAppInfo] = useState(false);
   const [showPhoneModal, setShowPhoneModal] = useState(false);
+  const [showBuildOptionsModal, setShowBuildOptionsModal] = useState(false);
   const [showGithubModal, setShowGithubModal] = useState(false);
   const [workspaceModal, setWorkspaceModal] = useState<{
     open: boolean;
@@ -212,7 +216,8 @@ export default function App() {
 
   const handleSelectAiModel = (modelId: string) => {
     setSelectedAiModelId(modelId);
-    if (modelId !== 'instant-offline' && !isLocalLlmLoaded(modelId)) {
+    const isBuiltIn = modelId === 'instant-offline' || modelId === 'reverse-code-offline';
+    if (!isBuiltIn && !isLocalLlmLoaded(modelId)) {
       handleLoadLocalModel(modelId);
     }
   };
@@ -449,13 +454,18 @@ export default function App() {
         project,
         userText,
         activeFilePath,
-        buildErrList
+        buildErrList,
+        selectedAiModelId
       );
 
       let finalReply = staticAnalysis.reply;
 
+      const isBuiltInAi =
+        selectedAiModelId === 'instant-offline' ||
+        selectedAiModelId === 'reverse-code-offline';
+
       if (
-        selectedAiModelId !== 'instant-offline' &&
+        !isBuiltInAi &&
         isLocalLlmLoaded(selectedAiModelId) &&
         staticAnalysis.action.type !== 'edit'
       ) {
@@ -510,30 +520,54 @@ export default function App() {
     );
   };
 
-  const handleRecompileAndSign = async () => {
+  const handleRecompileAndSign = async (buildOptions: SignatureBuildOptions) => {
+    setShowBuildOptionsModal(false);
     setIsCompiling(true);
     setShowBuildDrawer(true);
     if (viewMode === 'ai') {
       setViewMode('split');
     }
     try {
-      const result = await recompileAndSignApk(project);
+      const updatedProject = applyAppIdentityChanges(project, {
+        appName: buildOptions.appName,
+        packageName: buildOptions.packageName,
+      });
+      setProject(updatedProject);
+
+      const result = await recompileAndSignApk(updatedProject, buildOptions);
       let savedDevicePath = `Downloads/DexLensStudio/${result.outputFileName || 'app_assinado.apk'}`;
 
       if (result.success && result.signedBlob && result.outputFileName) {
-        if (isAndroidNativeApp()) {
+        const hasEdits = updatedProject.orderedPaths.some((p) => {
+          if (p.startsWith('META-INF/')) return false;
+          const f = updatedProject.files[p];
+          return f && f.content !== f.originalContent;
+        });
+
+        const shouldSkipResign =
+          buildOptions.signatureMode === 'recreate-original' &&
+          !hasEdits &&
+          !!updatedProject.meta.originalSignature;
+
+        if (isAndroidNativeApp() && !shouldSkipResign) {
           try {
+            const signerNameForNative =
+              buildOptions.signatureMode === 'recreate-original'
+                ? updatedProject.meta.originalSignature?.subject || updatedProject.meta.appName
+                : buildOptions.customSignerName;
             const signedRes = await nativeSignAndInstallApk(
               result.signedBlob,
               result.outputFileName,
-              false
+              false,
+              buildOptions.signatureMode,
+              signerNameForNative
             );
             result.signedBlob = signedRes.blob;
             if (signedRes.publicSavedPath) {
               savedDevicePath = signedRes.publicSavedPath;
             }
             result.logs.push(
-              `[OK] Assinado v1/v2/v3 (apksig) e salvo nos arquivos em: ${savedDevicePath}`
+              `[OK] Assinado v1/v2/v3 (apksig · ${buildOptions.signatureMode}) e salvo em: ${savedDevicePath}`
             );
           } catch (nativeErr) {
             result.logs.push(
@@ -546,7 +580,7 @@ export default function App() {
 
         await saveGeneratedApkRecord({
           fileName: result.outputFileName,
-          packageName: project.meta.packageName,
+          packageName: updatedProject.meta.packageName,
           projectFolderName: activeFolderName,
           deviceSavedPath: savedDevicePath,
           sizeBytes: result.signedBlob.size,
@@ -644,7 +678,7 @@ export default function App() {
           <button
             type="button"
             disabled={isCompiling || isDecompiling}
-            onClick={handleRecompileAndSign}
+            onClick={() => setShowBuildOptionsModal(true)}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             {isCompiling ? (
@@ -885,8 +919,10 @@ export default function App() {
               messages={messages}
               isLoading={aiLoading}
               error={aiError}
+              selectedAiModelId={selectedAiModelId}
               llmProgress={llmProgress}
               isCompactLandscape={isLandscape && isShortHeight}
+              onSelectAiModel={handleSelectAiModel}
               onLoadLocalModel={handleLoadLocalModel}
               onSendMessage={sendMessageToOfflineAi}
               onJumpToAction={(action) => navigateFromAiAction(action, project)}
@@ -924,6 +960,14 @@ export default function App() {
         onSelectAiModel={handleSelectAiModel}
         onDownloadAiModel={handleLoadLocalModel}
         onOpenSavedProject={handleOpenSavedProject}
+      />
+
+      <BuildOptionsModal
+        open={showBuildOptionsModal}
+        meta={project.meta}
+        isCompiling={isCompiling}
+        onClose={() => setShowBuildOptionsModal(false)}
+        onConfirmBuild={handleRecompileAndSign}
       />
 
       <GithubBuildModal

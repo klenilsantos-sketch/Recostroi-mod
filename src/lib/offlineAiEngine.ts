@@ -1,5 +1,31 @@
 import type { ApkProject, ApkVirtualFile } from './apkEngine';
 
+export type BuiltinAiModelId = 'instant-offline' | 'reverse-code-offline';
+
+export interface BuiltinAiModelOption {
+  id: BuiltinAiModelId;
+  label: string;
+  badge: string;
+  description: string;
+}
+
+export const BUILTIN_AI_MODELS: BuiltinAiModelOption[] = [
+  {
+    id: 'instant-offline',
+    label: 'IA 1 · Tutor Rápido UI & Recursos',
+    badge: 'Pré-instalado · 0 MB',
+    description:
+      'Encontra botões, textos, cores, permissões, muda o nome do app e gera edições prontas em 1 clique.',
+  },
+  {
+    id: 'reverse-code-offline',
+    label: 'IA 2 · Especialista Smali, DEX & Assinatura',
+    badge: 'Pré-instalado · 0 MB',
+    description:
+      'Faz análise profunda em classes.dex, .smali, URLs de API, assinatura original (META-INF) e erros de build.',
+  },
+];
+
 export interface OfflineAiAction {
   type: 'navigate' | 'edit' | 'explain_error' | 'none';
   targetFile: string;
@@ -310,10 +336,12 @@ export function runOfflineStaticAnalysis(
   project: ApkProject,
   query: string,
   activeFilePath: string | null,
-  buildErrors: string[] = []
+  buildErrors: string[] = [],
+  aiModelId: string = 'instant-offline'
 ): OfflineAiResponse {
   const norm = normalizeText(query);
   const topHits = searchApkSnippets(project, query, activeFilePath);
+  const isReverseSpecialist = aiModelId === 'reverse-code-offline';
 
   // Check for build error explanation requests
   if ((norm.includes('erro') || norm.includes('falha') || norm.includes('compil')) && buildErrors.length > 0) {
@@ -324,7 +352,7 @@ export function runOfflineStaticAnalysis(
     const errLine = lineMatch ? Number(lineMatch[1]) : 1;
 
     return {
-      reply: `O erro encontrado foi:\n"${firstErr}"\n\nEm arquivos XML do Android, isso acontece quase sempre quando falta fechar uma tag (como </Button> ou />), falta uma aspa dupla (") ou há um caractere "<" solto.\n\nAbri o arquivo "${errFile}" na linha ${errLine} aqui ao lado para você conferir e corrigir antes de clicar em "Recompilar e Assinar".`,
+      reply: `O erro encontrado foi:\n"${firstErr}"\n\nEm arquivos XML do Android, isso acontece quase sempre quando falta fechar uma tag (como </Button> ou />), falta uma aspa dupla (") ou há um caractere "<" solto.\n\nAbri o arquivo "${errFile}" na linha ${errLine} aqui ao lado para você conferir e corrigir antes de clicar em "Compilar".`,
       action: {
         type: 'explain_error',
         targetFile: errFile,
@@ -338,6 +366,57 @@ export function runOfflineStaticAnalysis(
     };
   }
 
+  // Check if user asked about signature / certificate
+  if (norm.includes('assinatura') || norm.includes('certificado') || norm.includes('meta-inf')) {
+    const sig = project.meta.originalSignature;
+    const certFiles = project.orderedPaths.filter((p) => p.startsWith('META-INF/'));
+    const target = certFiles[0] || 'AndroidManifest.xml';
+    return {
+      reply: sig
+        ? `Identifiquei a assinatura original deste APK:\n• Arquivo: ${sig.certFile || 'META-INF'}\n• Titular: ${sig.subject || 'Certificado original do APK'}\n• SHA-256: ${sig.sha256 || 'Calculado no pacote'}\n\nPara trocar a assinatura ou refazer usando os dados do próprio app, clique em "Compilar" no topo e escolha o modo de assinatura desejado antes de gerar o APK.`
+        : 'Este projeto ainda não possui bloco META-INF assinado ou usa assinatura de exemplo. Ao clicar em "Compilar", você pode escolher gerar uma nova assinatura personalizada ou usar a chave padrão.',
+      action: {
+        type: 'navigate',
+        targetFile: target,
+        highlightStartLine: 1,
+        highlightEndLine: 10,
+        searchTerm: 'SHA-256',
+        proposedContent: '',
+        editSummary: '',
+      },
+      matchedSnippets: topHits,
+    };
+  }
+
+  // Check if user wants to rename the app directly via chat
+  if ((norm.includes('nome') && (norm.includes('app') || norm.includes('aplicativo'))) &&
+      (norm.includes('mudar') || norm.includes('mude') || norm.includes('trocar') || norm.includes('alterar'))) {
+    const quoted = query.match(/["“']([^"”']{2,50})["”']/) || query.match(/para\s+([A-Za-zÀ-ÿ0-9\s._-]{2,40})$/i);
+    const stringsFile = project.files['res/values/strings.xml'];
+    if (quoted && stringsFile) {
+      const nextName = quoted[1].trim();
+      const lines = stringsFile.content.split('\n');
+      const idx = lines.findIndex((l) => l.includes('name="app_name"'));
+      if (idx >= 0) {
+        const updated = [...lines];
+        updated[idx] = updated[idx].replace(/>[^<]+</, `>${nextName}<`);
+        return {
+          reply: `Encontrei o nome atual do aplicativo em "res/values/strings.xml" (linha ${idx + 1}).\nPreparei a alteração para mudar o nome para "${nextName}". Clique em "Aplicar edição" abaixo (ou altere também na tela "Compilar" antes de gerar o APK).`,
+          action: {
+            type: 'edit',
+            targetFile: 'res/values/strings.xml',
+            highlightStartLine: idx + 1,
+            highlightEndLine: idx + 1,
+            searchTerm: 'app_name',
+            proposedContent: updated.join('\n'),
+            editSummary: `Altera o nome do aplicativo para "${nextName}"`,
+          },
+          matchedSnippets: topHits,
+        };
+      }
+    }
+  }
+
   // Check if user asked for folder structure overview
   if (norm.includes('pasta') || norm.includes('estrutura') || norm.includes('organizado')) {
     const xmlCount = project.orderedPaths.filter((p) => p.endsWith('.xml')).length;
@@ -345,7 +424,7 @@ export function runOfflineStaticAnalysis(
     const imgCount = project.orderedPaths.filter((p) => project.files[p]?.kind === 'image').length;
 
     return {
-      reply: `Este APK (${project.meta.packageName}) está dividido assim:\n• AndroidManifest.xml: identidade do app, telas e permissões\n• res/layout/ e res/values/: visual das telas, textos e cores (${xmlCount} arquivos XML)\n• smali/ e classes.dex: comportamento e lógica dos cliques (${codeCount} arquivos)\n• res/drawable e mipmap: ícones e imagens (${imgCount} arquivos)\n\nAbri o "AndroidManifest.xml" ao lado para você começar a explorar.`,
+      reply: `Este APK (${project.meta.packageName}) está dividido assim:\n• AndroidManifest.xml: identidade do app, nome, telas e permissões\n• res/layout/ e res/values/: visual das telas, textos e cores (${xmlCount} arquivos XML)\n• smali/ e classes.dex: comportamento e lógica dos cliques (${codeCount} arquivos)\n• res/drawable e mipmap: ícones e imagens (${imgCount} arquivos)\n\nAbri o "AndroidManifest.xml" ao lado para você começar a explorar.`,
       action: {
         type: 'navigate',
         targetFile: project.files['AndroidManifest.xml'] ? 'AndroidManifest.xml' : project.orderedPaths[0] || '',
@@ -414,13 +493,17 @@ export function runOfflineStaticAnalysis(
 
   // Best code/UI element hit across the APK
   if (topHits.length > 0) {
-    const best = topHits[0];
+    const smaliPreferred = isReverseSpecialist
+      ? topHits.find((h) => h.filePath.endsWith('.smali') || h.filePath.endsWith('.dex'))
+      : undefined;
+    const best = smaliPreferred || topHits[0];
     const idMatch = best.preview.match(/android:id="@\+id\/([^"]+)"/);
     const textMatch = best.preview.match(/android:text="([^"]+)"/);
     const smaliHit = topHits.find((h) => h.filePath.endsWith('.smali') || h.filePath.endsWith('.dex'));
+    const urlMatch = best.preview.match(/https?:\/\/[^\s"'<>]+/);
 
     const details: string[] = [
-      `Encontrei o trecho correspondente em "${best.filePath}" (linhas ${best.startLine} a ${best.endLine}) e já abri ele destacado no painel esquerdo.`,
+      `${isReverseSpecialist ? '[Análise Smali/DEX] ' : ''}Encontrei o trecho correspondente em "${best.filePath}" (linhas ${best.startLine} a ${best.endLine}) e abri destacado ao lado.`,
     ];
 
     if (idMatch) {
@@ -429,14 +512,17 @@ export function runOfflineStaticAnalysis(
     if (textMatch) {
       details.push(`• Texto exibido: "${textMatch[1]}" (se começar com @string/, o texto real fica em res/values/strings.xml)`);
     }
+    if (urlMatch) {
+      details.push(`• Endereço/API encontrado no código: ${urlMatch[0]}`);
+    }
     if (smaliHit && smaliHit.filePath !== best.filePath) {
       details.push(
-        `• Também encontrei ligação na lógica de código em "${smaliHit.filePath}" (linhas ${smaliHit.startLine}–${smaliHit.endLine}).`
+        `• Ligação na lógica interna em "${smaliHit.filePath}" (linhas ${smaliHit.startLine}–${smaliHit.endLine}).`
       );
     }
 
     details.push(
-      'Se quiser editar texto ou cor desse item, é só pedir aqui (ex: "Mude a cor desse botão para verde") ou clicar em "Editar" no painel esquerdo.'
+      'Se quiser editar texto, cor ou nome do app, peça aqui (ex: "Mude a cor desse botão para verde") ou clique em "Editar" no painel de código.'
     );
 
     return {
@@ -456,7 +542,7 @@ export function runOfflineStaticAnalysis(
 
   return {
     reply:
-      'Não encontrei exatamente esse termo nos arquivos de texto deste APK. Tente citar uma palavra que apareça na tela (como "entrar", "comprar", "senha", "cor", "permissões") ou selecione um arquivo na árvore à esquerda e clique em "Explicar arquivo".',
+      'Não encontrei exatamente esse termo nos arquivos de texto deste APK. Tente citar uma palavra que apareça na tela (como "entrar", "comprar", "senha", "cor", "assinatura", "permissões") ou selecione um arquivo na árvore e clique em "Explicar arquivo".',
     action: {
       type: 'none',
       targetFile: '',

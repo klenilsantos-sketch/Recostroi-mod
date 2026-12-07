@@ -240,6 +240,7 @@ export function createSampleApkProject(): ApkProject {
   return {
     meta: {
       fileName: 'LojaFacil_v2.4.1_exemplo.apk',
+      appName: 'LojaFácil',
       packageName: 'com.lojafacil.app',
       versionName: '2.4.1',
       versionCode: '24',
@@ -249,6 +250,13 @@ export function createSampleApkProject(): ApkProject {
       activities: ['.ui.LoginActivity', '.ui.HomeActivity', '.ui.CheckoutActivity'],
       totalFiles: list.length,
       isSample: true,
+      originalSignature: {
+        certFile: 'META-INF/CERT.RSA',
+        sfFile: 'META-INF/CERT.SF',
+        subject: 'CN=LojaFacil Oficial, O=LojaFacil Ltda, C=BR',
+        sha256: '4A:91:C2:0F:7E:88:3B:12:D5:44:9A:20:E1:6B:70:C3:19:52:8A:04:B7:6E:33:11:F0:8D:22:6C:55:91:E8:02',
+        hasV1Signature: true,
+      },
     },
     files,
     orderedPaths: list.map((f) => f.path).sort((a, b) => a.localeCompare(b)),

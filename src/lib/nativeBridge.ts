@@ -7,10 +7,12 @@ export interface InstalledAndroidApp {
   apkPath: string;
   sizeBytes: number;
   versionName: string;
+  isSystem?: boolean;
+  iconUrl?: string;
 }
 
 interface ApkPickerPluginInterface {
-  listInstalledApps(): Promise<{ apps: InstalledAndroidApp[] }>;
+  listInstalledApps(options?: { includeSystem?: boolean }): Promise<{ apps: InstalledAndroidApp[] }>;
   readApkBase64(options: { apkPath: string }): Promise<{ base64: string; fileName: string }>;
   decompileWithNativeEngine(options: {
     base64: string;
@@ -29,6 +31,8 @@ interface ApkPickerPluginInterface {
     base64: string;
     fileName: string;
     install: boolean;
+    signatureMode?: string;
+    customSignerName?: string;
   }): Promise<{
     signedPath: string;
     publicSavedPath?: string;
@@ -53,11 +57,13 @@ export function isAndroidNativeApp(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
-export async function listPhoneInstalledApps(): Promise<InstalledAndroidApp[]> {
+export async function listPhoneInstalledApps(
+  includeSystem = false
+): Promise<InstalledAndroidApp[]> {
   if (!isAndroidNativeApp()) {
     return [];
   }
-  const res = await ApkPicker.listInstalledApps();
+  const res = await ApkPicker.listInstalledApps({ includeSystem });
   return res.apps ?? [];
 }
 
@@ -100,13 +106,17 @@ export async function nativeSaveProjectFiles(
 export async function nativeSignAndInstallApk(
   blob: Blob,
   fileName: string,
-  install: boolean
+  install: boolean,
+  signatureMode?: string,
+  customSignerName?: string
 ): Promise<{ blob: Blob; publicSavedPath?: string }> {
   const buf = await blob.arrayBuffer();
   const res = await ApkPicker.signAndInstallApk({
     base64: arrayBufferToBase64(buf),
     fileName,
     install,
+    signatureMode,
+    customSignerName,
   });
 
   const outBinary = atob(res.base64);

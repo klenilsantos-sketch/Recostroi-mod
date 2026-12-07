@@ -11,6 +11,7 @@ import {
   Send,
   Wand2,
 } from 'lucide-react';
+import { BUILTIN_AI_MODELS } from '../lib/offlineAiEngine';
 import {
   getCachedAiModelIds,
   LOCAL_MODEL_OPTIONS,
@@ -39,8 +40,10 @@ interface AiTutorPaneProps {
   messages: ChatMessage[];
   isLoading: boolean;
   error: string | null;
+  selectedAiModelId: string;
   llmProgress: LocalLlmProgress;
   isCompactLandscape: boolean;
+  onSelectAiModel: (modelId: string) => void;
   onLoadLocalModel: (modelId: string) => void;
   onSendMessage: (text: string) => void;
   onJumpToAction: (action: AiActionPayload) => void;
@@ -57,8 +60,10 @@ export function AiTutorPane({
   messages,
   isLoading,
   error,
+  selectedAiModelId,
   llmProgress,
   isCompactLandscape,
+  onSelectAiModel,
   onLoadLocalModel,
   onSendMessage,
   onJumpToAction,
@@ -82,6 +87,7 @@ export function AiTutorPane({
   const isNeuralReady = llmProgress.status === 'ready';
   const isDownloading = llmProgress.status === 'downloading';
   const cachedModelIds = getCachedAiModelIds();
+  const activeBuiltin = BUILTIN_AI_MODELS.find((m) => m.id === selectedAiModelId);
 
   return (
     <section className="flex-1 flex flex-col min-h-0 bg-slate-900/35">
@@ -93,7 +99,7 @@ export function AiTutorPane({
             Guia IA Offline
           </span>
           <span className="text-[11px] text-slate-500 hidden sm:inline truncate">
-            · {isNeuralReady ? 'Qwen Local' : 'Instantâneo'}
+            · {isNeuralReady && selectedAiModelId.startsWith('onnx-') ? 'Qwen Local' : activeBuiltin ? activeBuiltin.label.split('·')[0].trim() : 'Pré-instalada'}
           </span>
         </div>
 
@@ -103,7 +109,7 @@ export function AiTutorPane({
           className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-800 rounded transition-colors whitespace-nowrap shrink-0"
         >
           <Cpu className="w-3 h-3 text-sky-400" />
-          <span>{isNeuralReady ? 'Qwen Ativo' : 'Modelo IA'}</span>
+          <span>{selectedAiModelId === 'reverse-code-offline' ? 'IA 2 · Código' : isNeuralReady && selectedAiModelId.startsWith('onnx-') ? 'Qwen Ativo' : 'IA 1 · UI'}</span>
           {showModelPanel ? (
             <ChevronUp className="w-3 h-3 text-slate-400" />
           ) : (
@@ -112,14 +118,42 @@ export function AiTutorPane({
         </button>
       </div>
 
-      {/* Collapsible Open-Source Local Model Drawer */}
+      {/* Collapsible Dual Preinstalled AI + Optional Qwen Drawer */}
       {showModelPanel && (
-        <div className="px-3 py-2.5 border-b border-slate-800 bg-slate-950/80 space-y-2 shrink-0 max-h-48 overflow-y-auto">
+        <div className="px-3 py-2.5 border-b border-slate-800 bg-slate-950/80 space-y-2 shrink-0 max-h-56 overflow-y-auto">
           <p className="text-[11px] text-slate-400 leading-snug">
-            O analisador estrutural já funciona offline sem baixar nada. Para usar IA neural Qwen 2.5 direto no aparelho, baixe 1 vez:
+            Modelos de IA já pré-instalados (100% offline):
           </p>
 
           <div className="grid grid-cols-1 gap-1.5">
+            {BUILTIN_AI_MODELS.map((m) => {
+              const active = selectedAiModelId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className="p-2 rounded border border-slate-800 bg-slate-900/70 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-slate-100 truncate">
+                      {m.label}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectAiModel(m.id)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3" />}
+                    {active ? 'Ativa' : 'Usar'}
+                  </button>
+                </div>
+              );
+            })}
+
             {LOCAL_MODEL_OPTIONS.map((opt) => {
               const active = isNeuralReady && llmProgress.modelId === opt.id;
               return (

@@ -6,10 +6,15 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import androidx.core.content.FileProvider;
 import com.android.apksig.ApkSigner;
@@ -33,6 +38,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
@@ -41,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import javax.security.auth.x500.X500Principal;
 
 @CapacitorPlugin(name = "ApkPicker")
 public class ApkPickerPlugin extends Plugin {
@@ -110,22 +117,47 @@ public class ApkPickerPlugin extends Plugin {
     }
   }
 
+  private String drawableToBase64Icon(Drawable drawable) {
+    if (drawable == null) return "";
+    try {
+      Bitmap bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
+      Canvas canvas = new Canvas(bmp);
+      drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+      drawable.draw(canvas);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      bmp.compress(Bitmap.CompressFormat.PNG, 90, out);
+      bmp.recycle();
+      return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+    } catch (Exception ignored) {
+      return "";
+    }
+  }
+
   @PluginMethod
   public void listInstalledApps(PluginCall call) {
+    boolean includeSystem = Boolean.TRUE.equals(call.getBoolean("includeSystem", false));
     PackageManager pm = getContext().getPackageManager();
     List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
     JSArray list = new JSArray();
 
     for (ApplicationInfo app : apps) {
-      if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
+      if (app.publicSourceDir == null) continue;
+      boolean isSystem = (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+      if (isSystem && !includeSystem) {
         continue;
       }
       JSObject item = new JSObject();
       item.put("packageName", app.packageName);
       item.put("label", pm.getApplicationLabel(app).toString());
       item.put("apkPath", app.publicSourceDir);
+      item.put("isSystem", isSystem);
       File file = new File(app.publicSourceDir);
       item.put("sizeBytes", file.exists() ? file.length() : 0);
+      try {
+        item.put("iconUrl", drawableToBase64Icon(pm.getApplicationIcon(app)));
+      } catch (Exception ignored) {
+        item.put("iconUrl", "");
+      }
       try {
         PackageInfo info = pm.getPackageInfo(app.packageName, 0);
         item.put("versionName", info.versionName != null ? info.versionName : "1.0");
@@ -278,10 +310,66 @@ public class ApkPickerPlugin extends Plugin {
     }
   }
 
+  private ApkSigner.SignerConfig buildSignerConfig(String signatureMode, String customSignerName)
+      throws Exception {
+    if ("new-custom".equals(signatureMode) || "recreate-original".equals(signatureMode)) {
+      try {
+        String safeName =
+            (customSignerName != null && !customSignerName.trim().isEmpty())
+                ? customSignerName.trim().replaceAll("[,=+<>#;\"\\\\]", " ")
+                : "DexLens Custom Signer";
+        String alias =
+            "dexlens_key_" + Integer.toHexString((signatureMode + ":" + safeName).hashCode());
+        KeyStore androidKs = KeyStore.getInstance("AndroidKeyStore");
+        androidKs.load(null);
+        if (!androidKs.containsAlias(alias)) {
+          KeyPairGenerator kpg =
+              KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore");
+          kpg.initialize(
+              new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                  .setKeySize(2048)
+                  .setDigests(KeyProperties.DIGEST_SHA256)
+                  .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                  .setCertificateSubject(new X500Principal("CN=" + safeName + ", O=DexLensStudio"))
+                  .build());
+          kpg.generateKeyPair();
+        }
+        PrivateKey customKey = (PrivateKey) androidKs.getKey(alias, null);
+        Certificate[] customChain = androidKs.getCertificateChain(alias);
+        if (customKey != null && customChain != null && customChain.length > 0) {
+          List<X509Certificate> customCerts = new ArrayList<>();
+          for (Certificate c : customChain) {
+            customCerts.add((X509Certificate) c);
+          }
+          return new ApkSigner.SignerConfig.Builder("DEXLENS_CUSTOM", customKey, customCerts)
+              .build();
+        }
+      } catch (Exception ignored) {
+        // Fallback to built-in PKCS12 keystore below if device restricts AndroidKeyStore signing
+      }
+    }
+
+    KeyStore ks = KeyStore.getInstance("PKCS12");
+    char[] pass = "dexlens123".toCharArray();
+    try (InputStream is = getContext().getAssets().open("dexlens_debug.p12")) {
+      ks.load(is, pass);
+    }
+
+    PrivateKey privateKey = (PrivateKey) ks.getKey("dexlens", pass);
+    Certificate[] chain = ks.getCertificateChain("dexlens");
+    List<X509Certificate> certs = new ArrayList<>();
+    for (Certificate c : chain) {
+      certs.add((X509Certificate) c);
+    }
+    return new ApkSigner.SignerConfig.Builder("DEXLENS", privateKey, certs).build();
+  }
+
   @PluginMethod
   public void signAndInstallApk(PluginCall call) {
     String base64 = call.getString("base64");
     String fileName = call.getString("fileName", "app_editado_assinado.apk");
+    String signatureMode = call.getString("signatureMode", "dexlens-debug");
+    String customSignerName = call.getString("customSignerName", "");
     boolean triggerInstall = Boolean.TRUE.equals(call.getBoolean("install", false));
 
     if (base64 == null || base64.isEmpty()) {
@@ -299,21 +387,7 @@ public class ApkPickerPlugin extends Plugin {
         fos.write(rawBytes);
       }
 
-      KeyStore ks = KeyStore.getInstance("PKCS12");
-      char[] pass = "dexlens123".toCharArray();
-      try (InputStream is = getContext().getAssets().open("dexlens_debug.p12")) {
-        ks.load(is, pass);
-      }
-
-      PrivateKey privateKey = (PrivateKey) ks.getKey("dexlens", pass);
-      Certificate[] chain = ks.getCertificateChain("dexlens");
-      List<X509Certificate> certs = new ArrayList<>();
-      for (Certificate c : chain) {
-        certs.add((X509Certificate) c);
-      }
-
-      ApkSigner.SignerConfig signerConfig =
-          new ApkSigner.SignerConfig.Builder("DEXLENS", privateKey, certs).build();
+      ApkSigner.SignerConfig signerConfig = buildSignerConfig(signatureMode, customSignerName);
 
       ApkSigner signer =
           new ApkSigner.Builder(Collections.singletonList(signerConfig))

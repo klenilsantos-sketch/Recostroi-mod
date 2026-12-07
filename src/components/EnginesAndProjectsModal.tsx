@@ -14,6 +14,7 @@ import {
   DECOMPILER_ENGINES,
   type DecompilerEngineId,
 } from '../lib/decompilerModels';
+import { BUILTIN_AI_MODELS } from '../lib/offlineAiEngine';
 import {
   getCachedAiModelIds,
   LOCAL_MODEL_OPTIONS,
@@ -164,7 +165,7 @@ export function EnginesAndProjectsModal({
           {tab === 'decompilers' && (
             <>
               <p className="text-xs text-slate-400">
-                Instale ou prepare os dois motores de descompilação abaixo e escolha qual será usado ao abrir o próximo aplicativo.
+                Os dois motores MTK (descompilação, recompilação e assinatura) já vêm pré-instalados no aplicativo. Escolha qual deseja usar:
               </p>
               {DECOMPILER_ENGINES.map((engine) => {
                 const installed = installedDecompilers.includes(engine.id);
@@ -230,38 +231,47 @@ export function EnginesAndProjectsModal({
           {tab === 'ai' && (
             <>
               <p className="text-xs text-slate-400">
-                Escolha o motor de IA offline. O analisador instantâneo funciona sem baixar nada; os modelos Qwen rodam localmente no seu Android (8 GB RAM / 256 GB).
+                Os dois modelos principais de IA já vêm pré-instalados e funcionam 100% offline na hora. Abaixo também há modelos neurais extras opcionais:
               </p>
 
-              {/* Built-in Instant Analyzer */}
-              <div
-                className={`p-3.5 rounded-lg border flex items-center justify-between gap-3 ${
-                  selectedAiModelId === 'instant-offline'
-                    ? 'border-sky-500/60 bg-sky-500/10'
-                    : 'border-slate-800 bg-slate-950/50'
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-100">
-                    Analisador Estrutural Offline (Embutido)
-                  </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    0 MB · Encontra botões, textos, cores, permissões e erros XML na hora.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectAiModel('instant-offline')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded shrink-0 flex items-center gap-1 ${
-                    selectedAiModelId === 'instant-offline'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                  }`}
-                >
-                  {selectedAiModelId === 'instant-offline' && <Check className="w-3 h-3" />}
-                  {selectedAiModelId === 'instant-offline' ? 'Ativo' : 'Usar este'}
-                </button>
-              </div>
+              {/* Two Pre-Installed Built-in AI Models */}
+              {BUILTIN_AI_MODELS.map((ai) => {
+                const isSelected = selectedAiModelId === ai.id;
+                return (
+                  <div
+                    key={ai.id}
+                    className={`p-3.5 rounded-lg border flex items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'border-sky-500/60 bg-sky-500/10'
+                        : 'border-slate-800 bg-slate-950/50'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-100">
+                        {ai.label}
+                      </p>
+                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">
+                        {ai.badge}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {ai.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectAiModel(ai.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded shrink-0 flex items-center gap-1 ${
+                        isSelected
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3 h-3" />}
+                      {isSelected ? 'Ativo' : 'Usar este'}
+                    </button>
+                  </div>
+                );
+              })}
 
               {/* Open-Source Neural Models */}
               {LOCAL_MODEL_OPTIONS.map((opt) => {
