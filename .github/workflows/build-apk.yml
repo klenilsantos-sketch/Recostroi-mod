@@ -1,0 +1,151 @@
+name: Build Android APK (Capacitor + Gradle)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Java JDK 21 (required for Capacitor 8/9 & AGP 8.13+)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck and build Vite web bundle
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Initialize Capacitor Android project if missing
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Generate local offline APK signing keystore asset
+        run: |
+          mkdir -p android/app/src/main/assets
+          rm -f android/app/src/main/assets/dexlens_debug.p12
+          keytool -genkeypair -noprompt \
+            -keystore android/app/src/main/assets/dexlens_debug.p12 \
+            -storetype PKCS12 \
+            -storepass dexlens123 \
+            -keypass dexlens123 \
+            -alias dexlens \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=DexLens Studio, OU=OpenSource, O=DexLens, L=Local, ST=SP, C=BR"
+
+      - name: Install native ApkPicker + apksig + ARSCLib + Smali dependencies
+        run: |
+          mkdir -p android/app/src/main/java/com/dexlens/apkstudio
+          cp android-native/ApkPickerPlugin.java android/app/src/main/java/com/dexlens/apkstudio/ApkPickerPlugin.java
+          node -e '
+            const fs = require("fs");
+
+            // 1. Add Android permissions for listing installed user apps and installing recompiled APKs
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              "<uses-permission android:name=\"android.permission.QUERY_ALL_PACKAGES\" />",
+              "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />"
+            ];
+            for (const p of perms) {
+              if (!manifest.includes(p)) {
+                manifest = manifest.replace("<application", p + "\n    <application");
+              }
+            }
+            fs.writeFileSync(manifestPath, manifest);
+
+            // 2. Ensure FileProvider exposes cacheDir for APK installation
+            const filePathsFile = "android/app/src/main/res/xml/file_paths.xml";
+            if (fs.existsSync(filePathsFile)) {
+              let fp = fs.readFileSync(filePathsFile, "utf8");
+              if (!fp.includes("cache-path")) {
+                fp = fp.replace("</paths>", "    <cache-path name=\"apk_cache\" path=\".\" />\n</paths>");
+                fs.writeFileSync(filePathsFile, fp);
+              }
+            }
+
+            // 3. Register ApkPickerPlugin inside MainActivity.java (Capacitor 9 EdgeToEdge template)
+            const mainActivityPath = "android/app/src/main/java/com/dexlens/apkstudio/MainActivity.java";
+            if (fs.existsSync(mainActivityPath)) {
+              let java = fs.readFileSync(mainActivityPath, "utf8");
+              if (!java.includes("ApkPickerPlugin")) {
+                if (java.includes("super.onCreate(savedInstanceState);")) {
+                  java = java.replace(
+                    "super.onCreate(savedInstanceState);",
+                    "registerPlugin(ApkPickerPlugin.class);\n        super.onCreate(savedInstanceState);"
+                  );
+                } else if (java.includes("public class MainActivity extends BridgeActivity {}")) {
+                  java = java.replace(
+                    "public class MainActivity extends BridgeActivity {}",
+                    "import android.os.Bundle;\n\npublic class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    registerPlugin(ApkPickerPlugin.class);\n    super.onCreate(savedInstanceState);\n  }\n}"
+                  );
+                } else {
+                  throw new Error("Unexpected MainActivity.java structure:\n" + java);
+                }
+                fs.writeFileSync(mainActivityPath, java);
+              }
+            } else {
+              throw new Error("MainActivity.java not found at " + mainActivityPath);
+            }
+
+            // 4. Add open-source apksig, ARSCLib, and smali/baksmali to android/app/build.gradle
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            if (!gradle.includes("com.android.tools.build:apksig")) {
+              gradle = gradle.replace(
+                "dependencies {",
+                "dependencies {\n    implementation \"com.android.tools.build:apksig:8.7.3\"\n    implementation \"io.github.reandroid:ARSCLib:1.4.0\"\n    implementation \"com.android.tools.smali:smali-baksmali:3.0.10\"\n    implementation \"com.android.tools.smali:smali:3.0.10\"\n    implementation \"com.android.tools.smali:smali-dexlib2:3.0.10\""
+              );
+            }
+            if (!gradle.includes("META-INF/INDEX.LIST")) {
+              gradle = gradle.replace(
+                "android {",
+                "android {\n    packaging {\n        resources {\n            excludes += [\"META-INF/INDEX.LIST\", \"META-INF/DEPENDENCIES\", \"META-INF/LICENSE*\", \"META-INF/NOTICE*\", \"META-INF/*.kotlin_module\"]\n        }\n    }"
+              );
+            }
+            if (!gradle.includes("com.android.tools.build:apksig")) {
+              throw new Error("Failed to inject native dependencies into android/app/build.gradle");
+            }
+            fs.writeFileSync(gradlePath, gradle);
+          '
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Build Debug APK
+        working-directory: ./android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dexlens-apk-studio-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

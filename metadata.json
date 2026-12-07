@@ -1,0 +1,6 @@
+{
+  "name": "DexLens APK Studio",
+  "description": "Analisador, editor e recompilador de APK em tela dividida com assistente de IA para engenharia reversa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
