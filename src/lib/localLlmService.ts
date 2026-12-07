@@ -79,7 +79,7 @@ export async function loadLocalOpenSourceModel(
     return;
   }
 
-  const device = await detectBestDevice();
+  let device = await detectBestDevice();
   onProgress({
     status: 'downloading',
     modelId,
@@ -93,21 +93,48 @@ export async function loadLocalOpenSourceModel(
     transformers.env.allowLocalModels = false;
     transformers.env.useBrowserCache = true;
 
-    const pipe = await transformers.pipeline('text-generation', modelId, {
-      device,
-      dtype: 'q4',
-      progress_callback: (info: { status?: string; file?: string; progress?: number }) => {
-        if (typeof info.progress === 'number') {
-          onProgress({
-            status: 'downloading',
-            modelId,
-            percent: Math.min(99, Math.round(info.progress)),
-            detail: info.file ? `Baixando ${info.file} (${Math.round(info.progress)}%)` : 'Carregando modelo...',
-            backend: device,
-          });
-        }
-      },
-    });
+    // Android WebView runs without crossOriginIsolated, so limit WASM to 1 thread to avoid SharedArrayBuffer errors
+    if (transformers.env.backends?.onnx?.wasm && !globalThis.crossOriginIsolated) {
+      transformers.env.backends.onnx.wasm.numThreads = 1;
+    }
+
+    const buildPipeline = (targetDevice: 'webgpu' | 'wasm') =>
+      transformers.pipeline('text-generation', modelId, {
+        device: targetDevice,
+        dtype: 'q4',
+        progress_callback: (info: { status?: string; file?: string; progress?: number }) => {
+          if (typeof info.progress === 'number') {
+            onProgress({
+              status: 'downloading',
+              modelId,
+              percent: Math.min(99, Math.round(info.progress)),
+              detail: info.file
+                ? `Baixando ${info.file} (${Math.round(info.progress)}%)`
+                : 'Carregando modelo...',
+              backend: targetDevice,
+            });
+          }
+        },
+      });
+
+    let pipe;
+    try {
+      pipe = await buildPipeline(device);
+    } catch (webgpuErr) {
+      if (device === 'webgpu') {
+        device = 'wasm';
+        onProgress({
+          status: 'downloading',
+          modelId,
+          percent: 5,
+          detail: 'WebGPU indisponível neste aparelho; alternando para WASM...',
+          backend: 'wasm',
+        });
+        pipe = await buildPipeline('wasm');
+      } else {
+        throw webgpuErr;
+      }
+    }
 
     cachedPipeline = pipe as unknown as TextGenPipeline;
     loadedModelId = modelId;
