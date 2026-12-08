@@ -12,15 +12,15 @@ export interface LocalModelOption {
 export const LOCAL_MODEL_OPTIONS: LocalModelOption[] = [
   {
     id: 'onnx-community/Qwen2.5-0.5B-Instruct',
-    label: 'Qwen 2.5 (0.5B) — Leve e Rápido',
+    label: 'Qwen 2.5 (0.5B) — Leve e Rápido · Recomendado para 4 GB de RAM',
     sizeLabel: '~380 MB',
-    description: 'Ideal para celulares Android com 8 GB de RAM. Baixa 1 vez e roda 100% offline.',
+    description: 'Ideal para celulares Android com 4 GB de RAM. Baixa 1 vez e roda 100% offline.',
   },
   {
     id: 'onnx-community/Qwen2.5-Coder-1.5B-Instruct',
-    label: 'Qwen 2.5 Coder (1.5B) — Especialista em Código',
+    label: 'Qwen 2.5 Coder (1.5B) — Especialista em Código · Opcional',
     sizeLabel: '~950 MB',
-    description: 'Melhor compreensão de XML, Smali e Java. Requer ~2 GB livres de RAM durante o uso.',
+    description: 'Melhor compreensão de XML, Smali e Java. Requer ~2 GB livres de RAM durante o uso — pode ficar lento ou fechar em aparelhos com 4 GB de RAM.',
   },
 ];
 

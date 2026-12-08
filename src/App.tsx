@@ -161,6 +161,7 @@ export default function App() {
   const [apkError, setApkError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [showModifiedList, setShowModifiedList] = useState(false);
   const [isTreeOpen, setIsTreeOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -195,6 +196,13 @@ export default function App() {
       const f = project.files[p];
       return f && f.content !== f.originalContent;
     }).length;
+  }, [project]);
+
+  const modifiedPaths = useMemo(() => {
+    return project.orderedPaths.filter((p) => {
+      const f = project.files[p];
+      return f && f.content !== f.originalContent;
+    });
   }, [project]);
 
   const activeEngineMeta =
@@ -410,6 +418,26 @@ export default function App() {
         },
       };
     });
+  };
+
+  // Relatório de modificações: desfaz todas as edições de uma vez,
+  // voltando cada arquivo modificado ao conteúdo original descompilado.
+  const handleResetAllModified = () => {
+    setProject((prev) => {
+      const nextFiles = { ...prev.files };
+      for (const p of prev.orderedPaths) {
+        const target = prev.files[p];
+        if (target && target.content !== target.originalContent) {
+          nextFiles[p] = {
+            ...target,
+            content: target.originalContent,
+            sizeBytes: new TextEncoder().encode(target.originalContent).byteLength,
+          };
+        }
+      }
+      return { ...prev, files: nextFiles };
+    });
+    setShowModifiedList(false);
   };
 
   const navigateFromAiAction = (action: AiActionPayload, currentProject: ApkProject) => {
@@ -812,6 +840,49 @@ export default function App() {
           >
             Fechar
           </button>
+        </div>
+      )}
+
+      {modifiedCount > 0 && (
+        <div className="px-3 py-1.5 border-b border-amber-500/25 bg-amber-500/10 text-[11px] text-amber-100 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowModifiedList((v) => !v)}
+              className="font-medium underline"
+            >
+              Relatório: {modifiedCount} arquivo(s) modificado(s) — ver / desfazer
+            </button>
+            <button
+              type="button"
+              onClick={handleResetAllModified}
+              className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 text-white rounded font-semibold"
+            >
+              Desfazer todas
+            </button>
+          </div>
+          {showModifiedList && (
+            <ul className="mt-1.5 space-y-1">
+              {modifiedPaths.map((p) => (
+                <li key={p} className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveFilePath(p)}
+                    className="font-mono text-amber-100 truncate text-left underline"
+                  >
+                    {p}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleResetFile(p)}
+                    className="text-amber-200 hover:text-white underline shrink-0"
+                  >
+                    Desfazer
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
